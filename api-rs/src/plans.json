@@ -1,0 +1,1 @@
+{"plans":{"free":{"priceAlerts":50,"scriptAlerts":5,"orders":false,"bots":0},"pro":{"priceAlerts":100,"scriptAlerts":20,"orders":true,"bots":1},"trader":{"priceAlerts":1000,"scriptAlerts":100,"orders":true,"bots":10}},"prices":{"pro":{"usd":7.99,"brl":39.9},"trader":{"usd":17.99,"brl":89.9},"botLot":{"usd":10,"brl":50},"annualMonths":10},"trialDays":60}

@@ -1,0 +1,7 @@
+TradingMiu API
+Copyright (C) 2025-2026 Steify Soluções Tecnológicas Ltda and TradingMiu contributors
+Licensed under the GNU Affero General Public License v3.0 or later (see LICENSE).
+
+The Pineapple Compiler (src/alerts/pineapple/) is also available from Steify under a commercial license.
+Third-party packages keep their own licenses (see package.json / node_modules).
+TradingView® and Pine Script® are registered trademarks of TradingView, Inc.

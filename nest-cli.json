@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json.schemastore.org/nest-cli",
+  "collection": "@nestjs/schematics",
+  "sourceRoot": "src",
+  "compilerOptions": {
+    "deleteOutDir": true,
+    "assets": [
+      {
+        "include": "docs/i18n/*.json",
+        "outDir": "dist"
+      },
+      {
+        "include": "alerts/pine-child.js",
+        "outDir": "dist"
+      },
+      {
+        "include": "alerts/pine-patch.js",
+        "outDir": "dist"
+      },
+      {
+        "include": "alerts/exchanges.js",
+        "outDir": "dist"
+      },
+      {
+        "include": "alerts/pineapple/**/*.js",
+        "outDir": "dist"
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+node_modules
+dist
+.env
+.env.*
+.git
+*.sql
+*.sql.gz
+*.tsbuildinfo
+coverage
+*.md
+api-rs/target

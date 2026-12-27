@@ -1,0 +1,32 @@
+# Monta a imagem de produção e confere se ela sobe com o docker-compose (não publica nem faz deploy)
+name: imagem
+on:
+  push: { branches: [main], paths-ignore: ["docs/**", "**.md"] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  imagem:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Testes do servidor em Rust
+        working-directory: api-rs
+        run: cargo test --locked
+      - name: Subir com o docker compose
+        run: |
+          sed -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci-$RANDOM$RANDOM/" -e "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" -e "s/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=Ci-$RANDOM-$RANDOM/" .env.example > .env
+          docker compose up -d --build
+          for i in $(seq 60); do sleep 2; curl -sf http://127.0.0.1:3050/api/health && break; done; echo
+          sleep 15; bash scripts/verificar-deploy.sh http://127.0.0.1:3050/api | tee r.txt || true
+          docker compose logs api | tail -20; docker compose exec -T api ps; docker stats --no-stream
+          grep -q "^OK .*Axum" r.txt; grep -q "^OK .*motor de alertas" r.txt
+      - name: Cadastro, gravação e leitura pela porta de fora
+        run: |
+          B=http://127.0.0.1:3050/api; E="ci$RANDOM@exemplo.com"
+          T=$(curl -sf $B/auth/signup -H 'content-type: application/json' -d "{\"email\":\"$E\",\"password\":\"Senha-Do-CI-123\"}" | jq -r .accessToken)
+          curl -sf -X PUT $B/state -H "authorization: Bearer $T" -H 'content-type: application/json' -d '{"data":{"app":{"lists":["A"],"syncAt":{"lists":5}}}}'; echo
+          curl -sf $B/state/sync -H "authorization: Bearer $T" | jq -e '.lists.lists[0]=="A" and .version==1'
+          curl -sf $B/alerts -H "authorization: Bearer $T"; echo
+          s=$SECONDS; docker compose stop api; echo "parou em $((SECONDS-s)) s"; test $((SECONDS-s)) -lt 10
+          echo API_FRONT=node >> .env; docker compose up -d; sleep 15; curl -sf $B/health; ! curl -s $B/health | grep -q axum
