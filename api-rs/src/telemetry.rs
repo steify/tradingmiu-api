@@ -1,6 +1,6 @@
 //! Envia ao Hub (aba Analítica) contagem, latência e erros de cada pedido. Sem STEIFY_TELEMETRY_URL e
 //! STEIFY_TELEMETRY_KEY no ambiente, não faz nada. Não envia corpo, consulta, IP nem dados de usuário.
-use axum::{body::Body, extract::Request, http::Method, middleware::Next, response::Response};
+use axum::{body::{Body, Bytes}, extract::Request, http::{Method, StatusCode}, middleware::Next, response::Response};
 use hyper_util::{client::legacy::{connect::HttpConnector, Client}, rt::TokioExecutor};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::{LazyLock, Mutex}, time::{Duration, Instant, SystemTime}};
@@ -94,6 +94,33 @@ pub async fn track(req: Request, next: Next) -> Response {
     res
 }
 
+/// O site avisa que foi aberto. A contagem sai do próprio pedido, medido por `track`.
+pub async fn visit() -> StatusCode { StatusCode::NO_CONTENT }
+
+/// Tira do texto o que pode identificar alguém: consulta de endereço, e-mail e sequências longas (tokens).
+fn scrub(text: &str, max: usize) -> String {
+    let clean: Vec<&str> = text.split_whitespace()
+        .map(|w| if w.contains('@') && w.contains('.') && !w.contains('/') { "***" } else { w.split(['?', '#']).next().unwrap_or("") })
+        .map(|w| if w.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-').any(|p| p.len() >= 24 && p.bytes().any(|b| b.is_ascii_digit())) { "***" } else { w })
+        .collect();
+    clean.join(" ").chars().take(max).collect()
+}
+
+/// Erro que aconteceu no navegador. Público de propósito (o site não guarda chave); o limite por IP vale aqui.
+pub async fn web_error(body: Bytes) -> StatusCode {
+    if body.len() > 4096 { return StatusCode::PAYLOAD_TOO_LARGE; }
+    let Ok(data) = serde_json::from_slice::<Value>(&body) else { return StatusCode::BAD_REQUEST };
+    let text = |k: &str, max: usize| scrub(data.get(k).and_then(Value::as_str).unwrap_or(""), max);
+    let message = text("message", 300);
+    if CFG.is_none() || message.is_empty() { return StatusCode::NO_CONTENT; }
+    if let Ok(mut buf) = BUF.lock() {
+        if buf.events.len() < MAX_EVENTS {
+            buf.events.push(event("error", "error", format!("Erro no site: {message}"), json!({ "source": "browser", "stack": text("stack", 1500), "version": text("version", 20) })));
+        }
+    }
+    StatusCode::NO_CONTENT
+}
+
 fn drain() -> (Vec<Value>, Vec<Value>) {
     let Ok(mut buf) = BUF.lock() else { return Default::default() };
     let now = iso(SystemTime::now());
@@ -160,6 +187,12 @@ mod tests {
         assert_eq!(route_of("/api/trade/pair/code/XKCD"), "/api/trade/pair/code/:id");
         assert_eq!(route_of("/api/community/posts/42"), "/api/community/posts/:id");
         assert_eq!(route_of("/api/state/sync"), "/api/state/sync");
+    }
+
+    #[test]
+    fn scrubs_personal_data() {
+        assert_eq!(scrub("falhou https://x.com/a?token=1 para ana@x.com", 200), "falhou https://x.com/a para ***");
+        assert_eq!(scrub("chave abcdefghij1234567890abcdefgh ruim", 200), "chave *** ruim");
     }
 
     #[test]

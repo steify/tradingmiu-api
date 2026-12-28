@@ -65,6 +65,7 @@ async fn finish(a: &App, m: &Method, [origin, inm, cc]: [Option<HeaderValue>; 3]
 
 fn router(a: App) -> Router {
     let r: Router<App> = Router::new()
+        .route("/api/telemetry/web/visita", post(telemetry::visit)).route("/api/telemetry/web/erro", post(telemetry::web_error))
         .route("/api/health", get(routes::health)).route("/api/app/events", get(routes::app_events))
         .route("/api/state", get(routes::state_get).put(routes::state_put).fallback(fwd)).route("/api/state/sync", get(routes::state_sync).fallback(fwd))
         .route("/api/alerts", get(routes::alerts).put(alerts_write::put).fallback(fwd)).route("/api/alerts/log", get(routes::log).fallback(fwd)).route("/api/alerts/log/all", get(routes::log_all).fallback(fwd))
