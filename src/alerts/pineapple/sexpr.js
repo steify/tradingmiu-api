@@ -1,4 +1,4 @@
-/* gerado de tradingmiu/compiler/src (TypeScript) em 7bd79a8 — não editar aqui (node scripts/sync-pineapple.js ../tradingmiu) */
+/* gerado de steify/Pineapple (TypeScript) — não editar aqui, ver ORIGEM.md */
 /* Pineapple Compiler — forma compacta de uma AST (para testes): (Binary + (Ident a) (Num 1)) etc. Ignora linha/coluna. */
 'use strict';
 Object.defineProperty(exports, "__esModule", { value: true });

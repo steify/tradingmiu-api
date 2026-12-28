@@ -1,4 +1,4 @@
-/* gerado de tradingmiu/compiler/src (TypeScript) em 7bd79a8 — não editar aqui (node scripts/sync-pineapple.js ../tradingmiu) */
+/* gerado de steify/Pineapple (TypeScript) — não editar aqui, ver ORIGEM.md */
 /* Pineapple Compiler — parser do Pine Script (v5/v6) → árvore sintática (AST). Código próprio do TradingMiu.
  * Nós: ver compiler/AST.md. Todo nó tem {k: tipo, line, col}. */
 'use strict';

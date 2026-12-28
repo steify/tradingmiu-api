@@ -1,4 +1,4 @@
-/* gerado de tradingmiu/compiler/src (TypeScript) em 7bd79a8 — não editar aqui (node scripts/sync-pineapple.js ../tradingmiu) */
+/* gerado de steify/Pineapple (TypeScript) — não editar aqui, ver ORIGEM.md */
 /* Pineapple Compiler — execução de um script compilado sobre velas: histórico (todas as velas fechadas) e ao vivo (tick a tick, com volta do
  * estado a cada tick e fechamento da vela), request.security com contextos próprios e compartilháveis.
  *
@@ -78,7 +78,7 @@ function methodOf(name, obj) {
         return 'chart.point.' + name;
     return null;
 }
-/* metadados de uma entrada, no formato que a janela de configurações do app usa (o mesmo do PineTS: id in_<n>, tipo, padrão…) */
+/* metadados de uma entrada, no formato que a janela de configurações do app usa (id in_<n>, tipo, padrão…) */
 const IN_ARGS = {
     generic: [
         'defval',
@@ -811,7 +811,7 @@ class Run {
         if (this.alertSink)
             this.alertSink(a);
     }
-    /* ---- gráfico do app: saída no mesmo formato do PineTS (a tela já sabe desenhar) ---- */
+    /* ---- gráfico do app: saída no formato que a tela desenha ---- */
     recChart(kind, site, pos, named, ctx) {
         const meta = this.prog.plots[site];
         const key = meta.title
@@ -1158,7 +1158,7 @@ class Run {
         else
             d.push(entry);
     }
-    /* resultado no formato do PineTS: {plots, indicator, strategy, alerts, warnings, times} */
+    /* resultado: {plots, indicator, strategy, alerts, warnings, times} */
     chartResult() {
         const m = this.main, S = m.C || m.S;
         const { drawingsOut } = require('./rt/draw');

@@ -1,4 +1,4 @@
-/* gerado de tradingmiu/compiler/src (TypeScript) em 7bd79a8 — não editar aqui (node scripts/sync-pineapple.js ../tradingmiu) */
+/* gerado de steify/Pineapple (TypeScript) — não editar aqui, ver ORIGEM.md */
 /* Pineapple Compiler — bibliotecas (import Dono/Nome/versão as apelido): o código da biblioteca entra no próprio script, com os nomes
  * globais dela renomeados (__L<apelido>__nome) para não colidir; `apelido.f(…)`, `apelido.Tipo.new(…)` e `apelido.CONST`
  * passam a apontar para esses nomes. Métodos mantêm o nome (são chamados por obj.metodo()). */

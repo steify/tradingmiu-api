@@ -1,4 +1,4 @@
-/* gerado de tradingmiu/compiler/src (TypeScript) em 7bd79a8 — não editar aqui (node scripts/sync-pineapple.js ../tradingmiu) */
+/* gerado de steify/Pineapple (TypeScript) — não editar aqui, ver ORIGEM.md */
 /* Pineapple Compiler — funções e variáveis embutidas (exceto ta.*): math, str, array, map, color, input, plot, alert, desenhos, syminfo…
  * F[nome](R, st, pos, named) → valor.  V(R, nome) → variável embutida (barstate.islast, color.red, syminfo.mintick…). */
 'use strict';

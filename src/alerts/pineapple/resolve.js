@@ -1,4 +1,4 @@
-/* gerado de tradingmiu/compiler/src (TypeScript) em 7bd79a8 — não editar aqui (node scripts/sync-pineapple.js ../tradingmiu) */
+/* gerado de steify/Pineapple (TypeScript) — não editar aqui, ver ORIGEM.md */
 /* Pineapple Compiler — análise de nomes: escopos (global, função, bloco), declarações e usos. Cada Ident recebe .ref = {kind, decl}.
  * Erros no padrão da TradingView ("Undeclared identifier", "already defined"…), com linha e coluna. */
 'use strict';

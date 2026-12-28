@@ -1,4 +1,4 @@
-/* gerado de tradingmiu/compiler/src (TypeScript) em 7bd79a8 — não editar aqui (node scripts/sync-pineapple.js ../tradingmiu) */
+/* gerado de steify/Pineapple (TypeScript) — não editar aqui, ver ORIGEM.md */
 /* Pineapple Compiler — estratégias: o "corretor" que executa as ordens de strategy.*() nas velas, no modelo do TradingView.
  *
  * - Ordens dadas numa vela são executadas na vela seguinte: a mercado na abertura; stop/limite quando o caminho da vela passa
@@ -1029,7 +1029,7 @@ function V(R, name) {
     throw new Unsupported('variável ' + name);
 }
 const CONST = /^strategy\.(long|short|fixed|cash|percent_of_equity|(direction|oca|commission)\.\w+)$/;
-/* resultado para a tela (mesmo formato que o app já usa com o PineTS, depois do pineSlim) */
+/* resultado para a tela (formato que a tela do app usa) */
 function result(B, R, lastClose) {
     const c = B.cfg, tr = (x) => ({
         id: x.id,

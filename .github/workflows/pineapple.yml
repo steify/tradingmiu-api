@@ -1,0 +1,94 @@
+# Fonte única do compilador Pine: steify/Pineapple. De hora em hora (ou pelo botão "Run workflow") confere se há mudança lá e abre
+# um pull request aqui com a cópia (src/alerts/pineapple) atualizada. Nada chega ao servidor antes do merge.
+# Não precisa de segredo: o Pineapple é público e o token é o da própria Action. Precisa da opção "Allow GitHub Actions to create
+# and approve pull requests" ligada em Settings › Actions › General.
+name: pineapple
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+concurrency: { group: pineapple }
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BRANCH: pineapple/atualizacao
+    defaults:
+      run: { shell: bash, working-directory: repo }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: repo, ref: main, fetch-depth: 0, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: steify/Pineapple, path: pineapple, fetch-depth: 0, persist-credentials: false }
+      # os indicadores prontos e o comparador ficam no app
+      - uses: actions/checkout@v4
+        with: { repository: steify/tradingmiu, path: tradingmiu, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Conferir se há mudança
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REV=$(git -C ../pineapple rev-parse --short=7 HEAD)
+          OLD=$(sed -n 's/.*(commit \([0-9a-f]*\)).*/\1/p' src/alerts/pineapple/ORIGEM.md)
+          echo "rev=$REV" >> "$GITHUB_OUTPUT"; echo "old=$OLD" >> "$GITHUB_OUTPUT"
+          PR=$(gh pr list -R "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          echo "pr=$PR" >> "$GITHUB_OUTPUT"
+          fim() { echo "$1"; echo "mudou=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          [ "$REV" != "$OLD" ] || fim "já está no Pineapple $REV"
+          # o pull request aberto já traz esta versão sobre a main atual
+          if [ -n "$PR" ] && git show "origin/$BRANCH:src/alerts/pineapple/ORIGEM.md" | grep -q "(commit $REV)" && git merge-base --is-ancestor origin/main "origin/$BRANCH"; then fim "PR $PR já está em dia"; fi
+          # recusado (fechado sem merge): só volta com uma mudança nova no Pineapple ou pelo botão
+          if [ -z "$PR" ] && [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            N=$(gh pr list -R "$GITHUB_REPOSITORY" --head "$BRANCH" --state closed --limit 100 --json title,mergedAt --jq "[.[] | select(.mergedAt == null and (.title | contains(\"$REV\")))] | length")
+            [ "$N" = 0 ] || fim "o PR do Pineapple $REV foi fechado sem merge"
+          fi
+          echo "mudou=true" >> "$GITHUB_OUTPUT"
+      - name: Copiar, montar e comparar
+        id: sync
+        if: steps.ver.outputs.mudou == 'true'
+        run: |
+          cp -r src/alerts/pineapple "$RUNNER_TEMP/antes"
+          (cd ../pineapple && npm ci --ignore-scripts --no-audit --no-fund)
+          node scripts/sync-pineapple.js ../pineapple
+          if [ -z "$(git status --porcelain -- src/alerts/pineapple ':!src/alerts/pineapple/ORIGEM.md')" ]; then echo "o código do compilador não mudou"; exit 0; fi
+          S=0
+          node ../tradingmiu/tools/check-pineapple.js "$RUNNER_TEMP/antes" src/alerts/pineapple > "$RUNNER_TEMP/efeito.md" || S=$?
+          [ "$S" = 0 ] || [ "$S" = 2 ] || { echo "::error::a comparação das versões falhou"; exit 1; }
+          echo "abrir=true" >> "$GITHUB_OUTPUT"; echo "quebrou=$S" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/efeito.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Abrir ou atualizar o pull request
+        if: steps.sync.outputs.abrir == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REV: ${{ steps.ver.outputs.rev }}
+          OLD: ${{ steps.ver.outputs.old }}
+          PR: ${{ steps.ver.outputs.pr }}
+          QUEBROU: ${{ steps.sync.outputs.quebrou }}
+        run: |
+          T="Pineapple $REV: atualização do compilador"; [ "$QUEBROU" = 0 ] || T="⚠️ $T"
+          {
+            echo "Traz para cá a versão $REV do [Pineapple](https://github.com/steify/Pineapple/compare/$OLD...$REV)."
+            echo; echo "Os alertas na nuvem usam a mudança depois do merge, quando o servidor se atualiza."
+            echo; echo "## Mudanças no Pineapple"; echo; echo '~~~text'
+            git -C ../pineapple log --format='%h %s' "$OLD..$REV" 2>/dev/null | head -50 | tr -d '~' || true
+            echo '~~~'; echo; echo "## Efeito nos indicadores"; echo; cat "$RUNNER_TEMP/efeito.md"
+            echo; echo "Este branch é refeito a cada mudança no Pineapple ou na main: não faça commits nele."
+          } > "$RUNNER_TEMP/corpo.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/alerts/pineapple
+          git commit -qm "Pineapple $REV: atualização do compilador"
+          gh auth setup-git
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+          if [ -n "$PR" ]; then
+            gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --title "$T" --body-file "$RUNNER_TEMP/corpo.md"
+          else
+            gh pr create -R "$GITHUB_REPOSITORY" --base main --head "$BRANCH" --title "$T" --body-file "$RUNNER_TEMP/corpo.md" ||
+              { echo "::error::O branch $BRANCH foi enviado, mas o PR não abriu. Ligue \"Allow GitHub Actions to create and approve pull requests\" em Settings › Actions › General e rode de novo."; exit 1; }
+          fi
