@@ -1,6 +1,6 @@
 //! Servidor da API do TradingMiu em Rust (Axum). Fica na frente: aplica os limites, atende as rotas já migradas e repassa as outras
 //! ao servidor em Node, que ele mesmo inicia e vigia. A cada etapa, mais rotas passam para cá; os scripts Pine continuam em Node.
-mod account; mod alerts_write; mod auth; mod calc; mod community; mod community_write; mod db; mod downloads; mod engine; mod feed; mod hub; mod i18n; mod limits; mod misc; mod plans; mod rare; mod routes; mod sources; mod sync;
+mod account; mod alerts_write; mod auth; mod calc; mod community; mod community_write; mod db; mod downloads; mod engine; mod feed; mod hub; mod i18n; mod limits; mod misc; mod plans; mod rare; mod routes; mod sources; mod sync; mod telemetry;
 use axum::{body::Body, extract::Request, http::{header::{self, HeaderName, HeaderValue}, HeaderMap, Method, StatusCode}, middleware::{from_fn_with_state, Next}, routing::{get, post, MethodRouter}, Router};
 use base64::Engine;
 use hyper_util::{client::legacy::{connect::HttpConnector, Client}, rt::{TokioExecutor, TokioIo, TokioTimer}, server::graceful::GracefulShutdown};
@@ -95,7 +95,7 @@ fn router(a: App) -> Router {
     let r = r
         .fallback(fwd).with_state(a.clone());
     /* a porta de entrada fica por fora de tudo: nenhum pedido chega a uma rota sem passar por ela */
-    Router::new().fallback_service(r).layer(from_fn_with_state(a, front))
+    Router::new().fallback_service(r).layer(from_fn_with_state(a, front)).layer(axum::middleware::from_fn(telemetry::track))
 }
 async fn fwd(axum::extract::State(a): axum::extract::State<App>, req: Request) -> Res { a.proxy(req).await }
 
@@ -144,7 +144,7 @@ async fn main() {
     let mut cors: Vec<String> = var("CORS_ORIGINS").unwrap_or_else(|| "https://tradingmiu.steify.com".into()).split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(); cors.extend(["http://tauri.localhost".into(), "tauri://localhost".into()]);
     let a = App(Arc::new(Inner { pool, redis, limits: Arc::new(limits::Limits::new()), hub: Arc::default(), secret: std::env::var("JWT_SECRET").unwrap_or(secret).into_bytes(), ready: AtomicBool::new(false), booted: AtomicBool::new(false),
         client: Client::builder(TokioExecutor::new()).pool_idle_timeout(Duration::from_secs(30)).pool_timer(TokioTimer::new()).build(http), node: SocketAddr::from(([127, 0, 0, 1], nport)), cors, max_state: var("STATE_MAX_BYTES").and_then(|n| n.parse().ok()).unwrap_or(6_000_000), top: Default::default(), acts: Default::default(), engine: Default::default() }));
-    tokio::spawn(a.hub.clone().run(rurl.clone())); tokio::spawn(rare::monitor());
+    tokio::spawn(a.hub.clone().run(rurl.clone())); tokio::spawn(rare::monitor()); tokio::spawn(telemetry::run());
     if var("API_ENGINE").as_deref() != Some("off") { let a = a.clone(); tokio::spawn(async move { loop { let r = tokio::spawn(engine::run(a.clone(), rurl.clone())).await; eprintln!("[motor] parou ({r:?}); recomeçando em 10 s"); tokio::time::sleep(Duration::from_secs(10)).await; } }); }
     { let l = a.limits.clone(); tokio::spawn(async move { loop { tokio::time::sleep(Duration::from_secs(60)).await; l.sweep(); } }); }
     let (tx, rx) = tokio::sync::watch::channel(false); let node = tokio::spawn(supervise(a.clone(), rx));
