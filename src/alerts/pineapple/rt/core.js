@@ -1,4 +1,4 @@
-/* gerado de tradingmiu/compiler/src (TypeScript) em 7bd79a8 — não editar aqui (node scripts/sync-pineapple.js ../tradingmiu) */
+/* gerado de steify/Pineapple (TypeScript) — não editar aqui, ver ORIGEM.md */
 /* Pineapple Compiler — núcleo do runtime: séries (histórico), estado com volta atrás por tick, na, argumentos, formatação de números. */
 'use strict';
 Object.defineProperty(exports, "__esModule", { value: true });

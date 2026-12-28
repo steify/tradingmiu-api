@@ -1,4 +1,4 @@
-/* gerado de tradingmiu/compiler/src (TypeScript) em 7bd79a8 — não editar aqui (node scripts/sync-pineapple.js ../tradingmiu) */
+/* gerado de steify/Pineapple (TypeScript) — não editar aqui, ver ORIGEM.md */
 /* Pineapple Compiler — biblioteca ta.* com estado por ponto de chamada.
  * Cada chamada guarda o necessário das velas anteriores. A "virada" de vela é preguiçosa: na 1ª chamada de uma vela nova, o valor
  * final da vela anterior passa para o histórico. Isso dá o comportamento do Pine nos ticks ao vivo (a vela em formação é

@@ -4,7 +4,7 @@
 
 A **Rust (Axum)** server on the API port, NestJS 12 behind it, PostgreSQL 16 and Redis 7. The Rust server answers 117 of the
 136 routes and decides price and Multi Alerts RSI alerts; it also starts and watches the Node process, which handles social login, Stripe,
-MCP, message delivery, CCXT exchanges and Pine Script® alerts (with the **Pineapple Compiler**, a copy lives in `src/alerts/pineapple/`).
+MCP, message delivery, CCXT exchanges and Pine Script® alerts (with the **Pineapple Compiler**, a copy lives in `src/alerts/pineapple/`, updated by the **pineapple.yml** Action, which opens a pull request for each change in `steify/Pineapple`).
 Details: [api-rs/README.md](../../api-rs/README.md).
 
 ## Run (Docker)

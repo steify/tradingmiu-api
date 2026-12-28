@@ -2,7 +2,7 @@
 
 [English](en/TECHNICAL.md) · [Voltar ao README](../README.pt-BR.md)
 
-Um servidor em **Rust (Axum)** atende a porta da API, com NestJS 12 por trás, PostgreSQL 16 e Redis 7. O Rust responde 117 das 136 rotas e decide os alertas de preço e Multi Alerts RSI. Também inicia e vigia o Node, que cuida do login social, Stripe, MCP, envio das mensagens, corretoras do CCXT e alertas Pine Script® (com o **Pineapple Compiler**, copiado em `src/alerts/pineapple/`). Detalhes em [api-rs/README.md](../api-rs/README.md).
+Um servidor em **Rust (Axum)** atende a porta da API, com NestJS 12 por trás, PostgreSQL 16 e Redis 7. O Rust responde 117 das 136 rotas e decide os alertas de preço e Multi Alerts RSI. Também inicia e vigia o Node, que cuida do login social, Stripe, MCP, envio das mensagens, corretoras do CCXT e alertas Pine Script® (com o **Pineapple Compiler**, copiado em `src/alerts/pineapple/` pela Action **pineapple.yml**, que abre um pull request a cada mudança em `steify/Pineapple`). Detalhes em [api-rs/README.md](../api-rs/README.md).
 
 ## Rodar (Docker)
 ```bash

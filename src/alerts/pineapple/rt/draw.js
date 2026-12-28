@@ -1,6 +1,6 @@
-/* gerado de tradingmiu/compiler/src (TypeScript) em 7bd79a8 — não editar aqui (node scripts/sync-pineapple.js ../tradingmiu) */
+/* gerado de steify/Pineapple (TypeScript) — não editar aqui, ver ORIGEM.md */
 /* Pineapple Compiler — desenhos (label, line, box, table, linefill, polyline) no formato que a tela do TradingMiu já desenha
- * (os mesmos campos que o PineTS entrega: x/y/xloc/yloc/text/style… em "__labels__", "__lines__"…).
+ * (campos: x/y/xloc/yloc/text/style… em "__labels__", "__lines__"…).
  * Os objetos ficam no estado S (S.dr): voltam atrás a cada tick como as variáveis var, e saem no limite (max_*_count). */
 'use strict';
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -246,7 +246,7 @@ D['table.new'] = (R, st, pos, named) => {
         'border_color',
         'border_width',
     ]);
-    /* células por linha: cells[linha][coluna] (como o PineTS entrega e a tela lê) */
+    /* células por linha: cells[linha][coluna] (como a tela lê) */
     const cells = Array.from({ length: rows }, () => Array.from({ length: columns }, () => null));
     return add(R, 'table', {
         position: POS(position),
