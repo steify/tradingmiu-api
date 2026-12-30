@@ -206,6 +206,12 @@ function compile(src, opts = {}) {
         }
         if (n.k === 'Index') {
             n.id = nextId++;
+            /* (x)[1] é o mesmo que x[1] */
+            let inner = n.obj;
+            while (inner.k === 'Paren')
+                inner = inner.expr;
+            if (inner.k === 'Ident' || inner.k === 'Member')
+                n.obj = inner;
             if (n.obj.k === 'Ident' &&
                 n.obj.ref &&
                 (n.obj.ref.kind === 'var' || n.obj.ref.kind === 'param'))
@@ -230,11 +236,152 @@ function compile(src, opts = {}) {
             walk(s, (n) => funcOfNode.set(n, s));
     const insideFunc = (n) => funcOfNode.has(n);
     void isGlobalDecl;
+    /* nós dentro de escopo local (função, if, switch, laço): lá o histórico só recebe as velas em que o trecho roda, como no Pine */
+    const localNodes = new Set();
+    const LOCAL = new Set(['Block', 'FuncDecl', 'For', 'ForIn', 'While']);
+    walk(prog.body, (n) => {
+        if (LOCAL.has(n.k))
+            walk(n, (x) => localNodes.add(x));
+        if (n.k === 'Switch')
+            for (const c of n.cases)
+                walk(c.body, (x) => localNodes.add(x));
+    });
+    const reassigned = new Set();
+    walk(prog.body, (n) => {
+        if (n.k === 'Assign')
+            walk(n.target, (x) => {
+                if (x.k === 'Ident' && x.ref && x.ref.decl)
+                    reassigned.add(x.ref.decl);
+            });
+    });
+    /* expressão que dá o mesmo valor em qualquer ponto da vela: só contas com números, variáveis embutidas e variáveis globais nunca
+       reatribuídas (sem chamadas de função, que em trecho condicional não rodam em toda vela nem no Pine) */
+    const steady = (e) => {
+        switch (e.k) {
+            case 'Num':
+                return true;
+            case 'Paren':
+                return steady(e.expr);
+            case 'Unary':
+                return steady(e.arg);
+            case 'Binary':
+                return steady(e.l) && steady(e.r);
+            case 'Ident':
+                return (!e.ref ||
+                    e.ref.kind === 'builtin' ||
+                    (e.ref.kind === 'var' &&
+                        e.ref.decl.k === 'VarDecl' &&
+                        prog.body.includes(e.ref.decl) &&
+                        !reassigned.has(e.ref.decl)));
+            case 'Member': {
+                const d = dotted(e);
+                return !!d && /^R\.V\("[^"]+"\)$/.test(member(e, null));
+            }
+            default:
+                return false;
+        }
+    };
     /* ---- código ---- */
     const J = JSON.stringify;
     const vkey = (d, name) => J(name + '#' + d.id);
+    const v6 = !(prog.version < 6);
+    /* a expressão é bool? (na v6 um bool nunca é na: histórico antes da 1ª vela, if/switch sem caso e afins valem false) */
+    const BOOL_F = /^(na|bool|input\.bool|ta\.(cross|crossover|crossunder|rising|falling)|str\.(contains|startswith|endswith)|timeframe\.change|array\.(includes|every|some)|map\.contains|matrix\.is_\w+)$/;
+    const BOOL_V = /^(barstate\.\w+|session\.is\w+|timeframe\.is\w+|chart\.is_\w+)$/;
+    const boolBusy = new Set();
+    const lastOf = (b) => (b && b.k === 'Block' ? b.body[b.body.length - 1] : b);
+    function isBool(e) {
+        if (!e || boolBusy.has(e))
+            return false;
+        boolBusy.add(e);
+        try {
+            switch (e.k) {
+                case 'Bool':
+                    return true;
+                case 'Paren':
+                case 'ExprStmt':
+                    return isBool(e.expr);
+                case 'Unary':
+                    return e.op === 'not';
+                case 'Binary':
+                    return ['==', '!=', '<', '>', '<=', '>=', 'and', 'or'].includes(e.op);
+                case 'Ternary':
+                    return isBool(e.cons) && isBool(e.alt);
+                case 'Index':
+                    return isBool(e.obj);
+                case 'VarDecl':
+                    return e.type ? tyName(e.type) === 'bool' : isBool(e.init);
+                case 'If':
+                    return isBool(lastOf(e.then)) && (!e.else || isBool(lastOf(e.else)));
+                case 'Switch':
+                    return (e.cases.length > 0 && e.cases.every((c) => isBool(lastOf(c.body))));
+                case 'Ident': {
+                    const d = e.ref && e.ref.decl;
+                    if (!d || e.ref.kind === 'builtin')
+                        return false;
+                    if (e.ref.kind === 'param')
+                        return d.type
+                            ? tyName(d.type) === 'bool'
+                            : !!d.default && isBool(d.default);
+                    return d.k === 'VarDecl' && isBool(d);
+                }
+                case 'Member': {
+                    const d = dotted(e);
+                    return !!d && BOOL_V.test(d);
+                }
+                case 'Call': {
+                    const d = dotted(e.callee);
+                    if (e.callee.k === 'Ident' &&
+                        e.callee.ref &&
+                        e.callee.ref.kind === 'func') {
+                        const list = asFunc(e.callee.name) || [];
+                        return list.length > 0 && list.every((f) => isBool(lastOf(f.body)));
+                    }
+                    if (d === 'request.security') {
+                        const x = e.args.find((a) => a.name === 'expression') ||
+                            e.args.filter((a) => !a.name)[2];
+                        return !!x && isBool(x.value);
+                    }
+                    return !!d && BOOL_F.test(d);
+                }
+                default:
+                    return false;
+            }
+        }
+        finally {
+            boolBusy.delete(e);
+        }
+    }
+    /* v5: divisão entre inteiros constantes é truncada (5 / 2 = 2) */
+    const constInt = (e) => e.k === 'Num'
+        ? e.int
+        : e.k === 'Paren'
+            ? constInt(e.expr)
+            : e.k === 'Unary'
+                ? e.op !== 'not' && constInt(e.arg)
+                : e.k === 'Binary'
+                    ? ['+', '-', '*', '/', '%'].includes(e.op) &&
+                        constInt(e.l) &&
+                        constInt(e.r)
+                    : e.k === 'Ident' &&
+                        !!e.ref &&
+                        e.ref.kind === 'var' &&
+                        e.ref.decl.k === 'VarDecl' &&
+                        !e.ref.decl.mode &&
+                        !reassigned.has(e.ref.decl) &&
+                        !!e.ref.decl.init &&
+                        constInt(e.ref.decl.init);
     /* ctx: box (expressão JS do estado do escopo: 'S' ou '$$st' — com dois $: um nome do usuário "st" vira "$st" e colidiria (0.50.2)), inFunc, sec (fatia: nomes capturados) */
     function expr(e, cx) {
+        const js = exprJs(e, cx);
+        return v6 &&
+            ['Index', 'Call', 'If', 'Switch'].includes(e.k) &&
+            !(e.k === 'Call' && BOOL_F.test(dotted(e.callee) || '')) &&
+            isBool(e)
+            ? `R.bl(${js})`
+            : js;
+    }
+    function exprJs(e, cx) {
         switch (e.k) {
             case 'Num':
                 return e.text.startsWith('.') ? '0' + e.text : e.text;
@@ -275,7 +422,20 @@ function compile(src, opts = {}) {
                     const d = e.obj.ref.decl;
                     return `R.sg(S, ${boxOf(d, cx)}.s, ${vkey(d, e.obj.name)}, ${k})`;
                 }
-                return `R.th(S, ${cx.box}.s, ${e.id}, ${expr(e.obj, cx)}, ${k})`;
+                const obj = expr(e.obj, cx);
+                /* variável embutida (strategy.position_size[1], ta.tr[1]…): o histórico é gravado uma vez por vela no fim do script
+                   (histJs), mesmo que este ponto não rode em todas (depois de "and", dentro de if ou de função) */
+                const bv = /^R\.V\(("[^"]+")\)$/.exec(obj);
+                if (bv) {
+                    e.histVar = JSON.parse(bv[1]);
+                    return `R.vh(S, ${bv[1]}, ${k})`;
+                }
+                /* (high - low)[1] no escopo global: gravado em toda vela, mesmo depois de um "and" que não chegou a ele */
+                if (!localNodes.has(e) && steady(e.obj)) {
+                    e.histExpr = obj;
+                    return `R.xh(S, ${J('x:' + e.id)}, ${obj}, ${k})`;
+                }
+                return `R.th(S, ${cx.box}.s, ${e.id}, ${obj}, ${k})`;
             }
             case 'Unary':
                 return e.op === 'not'
@@ -284,10 +444,15 @@ function compile(src, opts = {}) {
             case 'Binary': {
                 const a = expr(e.l, cx), b = expr(e.r, cx);
                 switch (e.op) {
+                    /* v6: preguiçosos; até a v5 os dois lados sempre rodam */
                     case 'and':
-                        return `(!!(${a}) && !!(${b}))`;
+                        return v6 ? `(!!(${a}) && !!(${b}))` : `R.and(${a}, ${b})`;
                     case 'or':
-                        return `(!!(${a}) || !!(${b}))`;
+                        return v6 ? `(!!(${a}) || !!(${b}))` : `R.or(${a}, ${b})`;
+                    case '/':
+                        return !v6 && constInt(e.l) && constInt(e.r)
+                            ? `Math.trunc(${a} / ${b})`
+                            : `(${a} / ${b})`;
                     case '==':
                         return `R.eq(${a}, ${b})`;
                     case '!=':
@@ -390,7 +555,7 @@ function compile(src, opts = {}) {
             if (c.callee.prop === 'new')
                 return `R.udt(TYPES[${J(c.callee.obj.name)}], ${pos}, ${named})`;
             if (c.callee.prop === 'copy')
-                return `Object.assign(Object.create(null), ${expr(c.args[0].value, cx)})`;
+                return `R.ucopy(${expr(c.args[0].value, cx)})`;
         }
         if (d === 'request.security')
             return securityCall(c, cx);
@@ -426,7 +591,14 @@ function compile(src, opts = {}) {
                 : c.inputIdx !== undefined
                     ? c.inputIdx
                     : c.id;
-            return `R.F(${J(d)}, ${cs}, ${pos}, ${named}, ${site})`;
+            /* array.new<bool>() e matrix.new<bool>() começam em false */
+            const fn = v6 &&
+                /^(array|matrix)\.new$/.test(d) &&
+                c.typeArgs &&
+                tyName(c.typeArgs[0]) === 'bool'
+                ? d + '_bool'
+                : d;
+            return `R.F(${J(fn)}, ${cs}, ${pos}, ${named}, ${site})`;
         }
         /* método: obj.m(…) — do usuário ou embutido (array.push etc. pelo tipo do objeto) */
         if (c.callee.k === 'Member') {
@@ -583,7 +755,10 @@ function compile(src, opts = {}) {
             const localReads = (n) => {
                 const out = new Set();
                 walk(n, (x) => {
-                    if (x.k === 'Ident' && x.ref && x.ref.kind === 'var' && isLocal(x.ref.decl))
+                    if (x.k === 'Ident' &&
+                        x.ref &&
+                        x.ref.kind === 'var' &&
+                        isLocal(x.ref.decl))
                         out.add(x.ref.decl);
                 });
                 return out;
@@ -624,7 +799,10 @@ function compile(src, opts = {}) {
             const capOf = (n) => walk(n, (x) => {
                 if (x.k === 'Ident' &&
                     x.ref &&
-                    (x.ref.kind === 'param' || (x.ref.kind === 'var' && isLocal(x.ref.decl) && !wrote.has(x.ref.decl))) &&
+                    (x.ref.kind === 'param' ||
+                        (x.ref.kind === 'var' &&
+                            isLocal(x.ref.decl) &&
+                            !wrote.has(x.ref.decl))) &&
                     funcOfNode.has(x.ref.decl) &&
                     !caps.includes(x.name))
                     caps.push(x.name);
@@ -839,7 +1017,10 @@ function compile(src, opts = {}) {
         const body = sink
             ? blockValue(s.body, cx, ind + '  ', `${v} = `)
             : stmts(s.body.body, cx, ind + '  ');
-        return `{ const ${f} = ${expr(s.from, cx)}, ${t} = ${expr(s.to, cx)}, ${st} = ${by} * (${f} <= ${t} ? 1 : -1); let ${v} = NaN;\n${ind}for (let ${i} = ${f}; ${st} > 0 ? ${i} <= ${t} : ${i} >= ${t}; ${i} += ${st}) { R.lp();\n${body}\n${ind}}${sink ? ` ${sink}${v};` : ''} }`;
+        /* v6: o limite é recalculado a cada volta (a direção não muda); até a v5 ele é fixo */
+        const again = v6 && !constInt(s.to), n = '_n' + s.id, to = expr(s.to, cx);
+        const step = again ? `(${n}++ ? (${t} = ${to}) : ${t})` : t;
+        return `{ let ${t} = ${to}${again ? `, ${n} = 0` : ''}; const ${f} = ${expr(s.from, cx)}, ${st} = ${by} * (${f} <= ${t} ? 1 : -1); let ${v} = NaN;\n${ind}for (let ${i} = ${f}; ${st} > 0 ? ${i} <= ${step} : ${i} >= ${step}; ${i} += ${st}) { R.lp();\n${body}\n${ind}}${sink ? ` ${sink}${v};` : ''} }`;
     }
     function forInJs(s, cx, ind, sink) {
         const v = '_v' + s.id, it = '_it' + s.id;
@@ -878,6 +1059,33 @@ function compile(src, opts = {}) {
         .map(funcJs)
         .join('\n');
     const mainBody = stmts(prog.body, gcx, '  ');
+    /* gravação do histórico das variáveis embutidas usadas com [] nestes nós e nas funções que eles chamam */
+    const histJs = (nodes) => {
+        const names = new Set(), exprs = new Map(), seen = new Set();
+        const visit = (x) => walk(x, (n) => {
+            if (n.k === 'Index' && n.histVar)
+                names.add(n.histVar);
+            if (n.k === 'Index' && n.histExpr)
+                exprs.set(n.id, n.histExpr);
+            if (n.k !== 'Call')
+                return;
+            const f = n.callee.k === 'Ident'
+                ? asFunc(n.callee.name)
+                : n.callee.k === 'Member'
+                    ? methods.get(n.callee.prop)
+                    : null;
+            for (const d of f || [])
+                if (!seen.has(d)) {
+                    seen.add(d);
+                    visit(d);
+                }
+        });
+        visit(nodes);
+        return ([...names].map((n) => `  R.vs(S, ${J(n)});\n`).join('') +
+            [...exprs]
+                .map(([id, x]) => `  R.xs(S, ${J('x:' + id)}, () => ${x});\n`)
+                .join(''));
+    };
     /* fatias para request.security: comandos globais de que a expressão depende (ponto fixo para trás) */
     const reads = (n) => {
         const out = new Set();
@@ -916,7 +1124,11 @@ function compile(src, opts = {}) {
         });
         return out;
     };
-    const secJs = secs.map((sc) => {
+    /* a expressão de um request.security pode ter outro dentro: a lista cresce enquanto é percorrida */
+    const secJs = [];
+    for (let k = 0; k < secs.length; k++)
+        secJs.push(secFn(secs[k]));
+    function secFn(sc) {
         const need = reads(sc.expr), take = new Set();
         for (const st of sc.localBody)
             for (const d of reads(st))
@@ -940,30 +1152,22 @@ function compile(src, opts = {}) {
             });
         }
         const body = prog.body.filter((s, i) => take.has(i));
-        let hasSec = false;
-        walk(body, (n) => {
-            if (n.k === 'Call' &&
-                /^request\.security(_lower_tf)?$/.test(dotted(n.callee)))
-                hasSec = true;
-        });
-        if (hasSec)
-            throw new CompileError('request.security dentro de request.security (ainda não suportado)', sc.node);
         const cx = { box: 'S', sec: true };
-        walk(sc.localBody, (n) => {
-            if (n.k === 'Call' && /^request\.security(_lower_tf)?$/.test(dotted(n.callee)))
-                hasSec = true;
-        });
-        if (hasSec)
-            throw new CompileError('request.security dentro de request.security (ainda não suportado)', sc.node);
         /* comandos locais da função: o estado da função ($$st) é o próprio estado da fatia (ids são únicos no script) */
         const fcx = sc.func ? { box: '$$st', inFunc: sc.func, sec: true } : cx;
-        const loc = sc.localBody.length ? `  const $$st = S;\n${stmts(sc.localBody, fcx, '  ')}\n` : '';
-        return `function (S, R, cap) {\n${defs}\n${sc.caps.map((n, i) => `  let $${n} = cap[${i}];`).join('\n')}\n${stmts(body, cx, '  ')}\n${loc}  return ${expr(sc.expr, sc.localBody.length ? fcx : cx)};\n}`;
-    });
+        const loc = sc.localBody.length
+            ? `  const $$st = S;\n${stmts(sc.localBody, fcx, '  ')}\n`
+            : '';
+        const ret = expr(sc.expr, sc.localBody.length ? fcx : cx);
+        return `function (S, R, cap) {\n${defs}\n${sc.caps.map((n, i) => `  let $${n} = cap[${i}];`).join('\n')}\n${stmts(body, cx, '  ')}\n${loc}  const $$r = ${ret};\n${histJs([body, sc.localBody, sc.expr])}  return $$r;\n}`;
+    }
     const typeJs = [...types.values()]
-        .map((t) => `${J(t.name)}: { name: ${J(t.name)}, fields: [${t.fields.map((f) => J(f.name)).join(', ')}], defaults: () => [${t.fields.map((f) => (f.default ? expr(f.default, gcx) : 'NaN')).join(', ')}] }`)
+        .map((t) => `${J(t.name)}: { name: ${J(t.name)}, fields: [${t.fields.map((f) => J(f.name)).join(', ')}], varip: [${t.fields
+        .filter((f) => f.varip)
+        .map((f) => J(f.name))
+        .join(', ')}], defaults: () => [${t.fields.map((f) => (f.default ? expr(f.default, gcx) : v6 && tyName(f.type) === 'bool' ? 'false' : 'NaN')).join(', ')}] }`)
         .join(',\n');
-    const js = `'use strict';\nconst TYPES = {\n${typeJs}\n};\nfunction main(S, R) {\n${defs}\n${mainBody}\n}\nconst SEC = [\n${secJs.join(',\n')}\n];\nreturn { main, SEC };`;
+    const js = `'use strict';\nconst TYPES = {\n${typeJs}\n};\nfunction main(S, R) {\n${defs}\n${mainBody}\n${histJs(prog.body)}}\nconst SEC = [\n${secJs.join(',\n')}\n];\nreturn { main, SEC };`;
     const enumMeta = {};
     for (const st of prog.body)
         if (st.k === 'EnumDecl')
