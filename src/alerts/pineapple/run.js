@@ -10,7 +10,7 @@ const core = require('./rt/core');
 const { F, V } = require('./rt/lib');
 const { compile } = require('./codegen');
 const STRAT = require('./rt/strategy');
-const { NA, isNa, newState, ser, cs, cloneState, Unsupported, PineRuntimeError, args, } = core;
+const { NA, isNa, newState, ser, cs, cloneState, varipFields, Unsupported, PineRuntimeError, args, } = core;
 const TFMS = (tf) => {
     const s = String(tf).toUpperCase();
     let m;
@@ -267,6 +267,53 @@ function inputMeta(info, site, def, kind, pos, named, generic, prog) {
                 : String(disp);
     return m;
 }
+/* um passo das variáveis ta.* acumuladas: vela, vela anterior e valor anterior (undefined no começo) */
+function taStep(k, b, pb, p) {
+    const v = b.volume, c = b.close, pc = pb ? pb.close : NA, rng = b.high - b.low;
+    switch (k) {
+        case 'ta.accdist':
+            return (p || 0) + (rng === 0 ? 0 : ((2 * c - b.low - b.high) / rng) * v);
+        case 'ta.obv':
+            return pb
+                ? (isNa(p) || p === undefined ? 0 : p) + (c > pc ? v : c < pc ? -v : 0)
+                : NA;
+        case 'ta.pvt':
+            return pb
+                ? (isNa(p) || p === undefined ? 0 : p) + ((c - pc) / pc) * v
+                : NA;
+        case 'ta.nvi':
+        case 'ta.pvi': {
+            if (!pb)
+                return 1;
+            const base = isNa(p) || p === undefined ? 1 : p;
+            return (k === 'ta.nvi' ? v < pb.volume : v > pb.volume)
+                ? base + ((c - pc) / pc) * base
+                : base;
+        }
+        case 'ta.wad': {
+            if (!pb)
+                return 0;
+            const gain = c > pc
+                ? c - Math.min(b.low, pc)
+                : c < pc
+                    ? c - Math.max(b.high, pc)
+                    : 0;
+            return (p || 0) + gain;
+        }
+        case 'ta.wvad':
+            return ((c - b.open) / rng) * v;
+        case 'ta.iii':
+            return (2 * c - b.high - b.low) / (rng * v);
+        default: {
+            /* ta.vwap: hlc3 ancorado no dia (sessão 24x7 em UTC) */
+            const src = (b.high + b.low + c) / 3, isNew = !pb ||
+                !p ||
+                Math.floor(pb.time / 864e5) !== Math.floor(b.time / 864e5);
+            return isNew ? { pv: src * v, v } : { pv: p.pv + src * v, v: p.v + v };
+        }
+    }
+}
+const taValue = (k, x) => (k === 'ta.vwap' ? x.pv / x.v : x);
 class Ctx {
     /* um contexto de execução: o gráfico principal ou um request.security (outro ativo/tempo) */
     constructor(run, sym, tf, fn, isMain) {
@@ -337,6 +384,8 @@ class Ctx {
             return NA;
         const k = methodOf(name, obj);
         const f = k && F[k];
+        if (!f && name === 'copy' && obj && typeof obj === 'object')
+            return this.ucopy(obj);
         if (!f)
             throw new Unsupported('método .' + name + '()');
         return f(this, st, [obj, ...pos], named);
@@ -356,6 +405,40 @@ class Ctx {
         const s = ser(S, box, 't' + id);
         s.set(v);
         return s.get(Math.trunc(k));
+    }
+    /* histórico gravado uma vez por vela, no fim do script: vs/vh de variável embutida, xs/xh de expressão global */
+    xs(S, key, f) {
+        let v;
+        try {
+            v = f();
+        }
+        catch (e) {
+            /* não suportada: o erro aparece só se o script chegar a usá-la */
+            if (e instanceof Unsupported)
+                return;
+            throw e;
+        }
+        ser(S, S.s, key).set(v);
+    }
+    xh(S, key, v, k) {
+        const i = Math.trunc(k);
+        return i === 0 ? v : ser(S, S.s, key).get(i);
+    }
+    vs(S, name) {
+        this.xs(S, 'v:' + name, () => V(this, name));
+    }
+    vh(S, name, k) {
+        return this.xh(S, 'v:' + name, V(this, name), k);
+    }
+    and(a, b) {
+        return !!a && !!b;
+    }
+    or(a, b) {
+        return !!a || !!b;
+    }
+    /* bool nunca é na na v6: sem valor, vale false */
+    bl(x) {
+        return x === undefined || x !== x ? false : x;
     }
     eq(a, b) {
         return a === b;
@@ -399,7 +482,7 @@ class Ctx {
             case 'bar_index':
                 return i;
             case 'time_close':
-                return b.time + this.tfMs;
+                return this.closeTime(b.time);
             default:
                 return b[n];
         }
@@ -418,7 +501,8 @@ class Ctx {
         return (isNa(p) || Math.floor(p / 864e5) !== Math.floor(this.bar.time / 864e5));
     }
     tfSeconds(tf) {
-        return (tf === undefined || tf === '' ? this.tfMs : TFMS(tf)) / 1000;
+        const s = String(tf === undefined || tf === '' ? this.tf : tf).toUpperCase(), m = /^(\d*)M$/.exec(s);
+        return m ? (+m[1] || 1) * 2628003 : TFMS(s) / 1000;
     }
     tfChange(st, tf) {
         const k = periodKey(this.bar.time, tf || this.tf);
@@ -430,18 +514,45 @@ class Ctx {
         st.k = k;
         return p !== undefined && p !== k;
     }
-    timeCloseOf(tf) {
+    /* fechamento da vela que abre em t (o mês tem o tamanho do calendário) */
+    closeTime(t) {
+        if (this.monthly === undefined)
+            this.monthly = /M$/i.test(this.tf);
+        return this.monthly ? this.timeCloseOf(this.tf, t) : t + this.tfMs;
+    }
+    /* abertura da vela de n velas atrás (n < 0: vela futura, pelo tempo do gráfico) */
+    timeAt(n) {
+        if (!n)
+            return this.bar.time;
+        const k = Math.trunc(n);
+        return k > 0 ? this.ph('time', k) : this.bar.time - k * this.tfMs;
+    }
+    timeCloseOf(tf, t = this.bar.time, back = 0) {
         const s = String(tf || this.tf).toUpperCase();
-        const st = this.timeOf(tf);
-        if (/^\d*M$/.test(s))
-            return periodStart(st + (+s.slice(0, -1) || 1) * 31 * 864e5 + 864e5, s);
+        const st = this.timeOf(tf, t, back);
+        if (/^\d*M$/.test(s)) {
+            const d = new Date(st);
+            return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + (+s.slice(0, -1) || 1), 1);
+        }
         return st + TFMS(s);
     }
-    timeOf(tf) {
+    timeOf(tf, t = this.bar.time, back = 0) {
         /* o próprio tempo do gráfico: a abertura da vela (as velas de 1W/1M já vêm alinhadas pela fonte) */
-        if (!tf || String(tf) === String(this.tf))
-            return this.bar.time;
-        return periodStart(this.bar.time, tf);
+        const own = !tf || String(tf) === String(this.tf) || tf === this.tfPeriod;
+        if (own && !back)
+            return t;
+        const s = String(tf || this.tf).toUpperCase();
+        let r = own ? t : periodStart(t, s);
+        if (back) {
+            const m = /^(\d*)M$/.exec(s);
+            if (m) {
+                const d = new Date(r);
+                r = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - (+m[1] || 1) * back, 1);
+            }
+            else
+                r -= back * TFMS(s);
+        }
+        return r;
     }
     udt(T, pos, named) {
         const o = {};
@@ -454,37 +565,36 @@ class Ctx {
             if (a[i] !== undefined)
                 o[f] = a[i];
         });
-        return o;
+        if (!T.varip.length)
+            return o;
+        const vals = {};
+        for (const f of T.varip)
+            vals[f] = o[f];
+        return varipFields(o, T.varip, vals);
     }
-    /* variáveis ta.* acumuladas (ta.obv, ta.accdist, ta.nvi, ta.pvi, ta.pvt): estado próprio no contexto */
+    /* cópia rasa de um objeto do usuário */
+    ucopy(x) {
+        if (!x || typeof x !== 'object')
+            return NA;
+        const o = { ...x };
+        if (!x.__varip)
+            return o;
+        const { fields, vals } = x.__varip;
+        return varipFields(o, fields, { ...vals });
+    }
+    /* variáveis ta.* (ta.obv, ta.accdist, ta.vwap…): calculadas em todas as velas, mesmo que o script só as leia em algumas */
     taVar(name) {
-        const st = this._tv || (this._tv = {}), b = this.bar, pc = this.ph('close', 1), k = name;
-        const s = st[k] || (st[k] = { b: -1, p: NA, cur: NA });
-        if (s.b !== this.bi) {
-            s.p = s.cur;
-            s.b = this.bi;
+        const tv = this._tv || (this._tv = {}), st = tv[name] || (tv[name] = { i: -1, p: undefined });
+        if (st.i >= this.bi) {
+            st.i = -1;
+            st.p = undefined;
         }
-        const p = s.p, v = b.volume, c = b.close;
-        let r;
-        if (k === 'ta.accdist') {
-            const mfm = b.high === b.low ? 0 : (c - b.low - (b.high - c)) / (b.high - b.low);
-            r = (isNa(p) ? 0 : p) + mfm * v;
+        for (let i = st.i + 1; i < this.bi; i++) {
+            st.p = taStep(name, this.barAt(i), i ? this.barAt(i - 1) : null, st.p);
+            st.i = i;
         }
-        else if (k === 'ta.obv')
-            r = isNa(pc) ? NA : (isNa(p) ? 0 : p) + (c > pc ? v : c < pc ? -v : 0);
-        else if (k === 'ta.pvt')
-            r = isNa(pc) ? NA : (isNa(p) ? 0 : p) + ((c - pc) / pc) * v;
-        else if (k === 'ta.nvi' || k === 'ta.pvi') {
-            const pv = this.ph('volume', 1), base = isNa(p) ? 1 : p;
-            const neg = k === 'ta.nvi';
-            r = isNa(pc)
-                ? 1
-                : (neg ? v < pv : v > pv)
-                    ? base + ((c - pc) / pc) * base
-                    : base;
-        }
-        s.cur = r;
-        return r;
+        const pb = this.bi ? this.barAt(this.bi - 1) : null;
+        return taValue(name, taStep(name, this.bar, pb, st.p));
     }
     draw(kind, pos, named) {
         return { __kind: kind, pos, named };
@@ -494,7 +604,7 @@ class Ctx {
         if (!this.isMain || this.run.indicator)
             return;
         if (kind === 'strategy') {
-            const c = STRAT.config(pos, named);
+            const c = STRAT.config(pos, named, this.version || 5);
             this.run.stratCfg = c;
             this.run.indicator = {
                 title: c.title,
@@ -1197,7 +1307,7 @@ class Run {
             c.ptr = 0;
             this.secs.set(key, c);
         }
-        const T = from.bar.time + from.tfMs; /* fechamento da vela do gráfico */
+        const T = from.closeTime(from.bar.time); /* fechamento da vela do gráfico */
         const bars = c.bars;
         /* gráfico do app: a última vela está em formação — o outro tempo também entra com a vela em formação (como no TradingView) */
         const chartLast = this.chart &&
@@ -1207,7 +1317,7 @@ class Run {
         if (chartLast) {
             const n0 = c.done;
             let n = n0;
-            while (n < bars.length && bars[n].t + c.tfMs <= T)
+            while (n < bars.length && c.closeTime(bars[n].t) <= T)
                 n++;
             if (n > c.done)
                 c.history(n, cap);
@@ -1220,7 +1330,7 @@ class Run {
         if (!from.realtime) {
             /* histórico: processa as velas fechadas até o fechamento desta vela do gráfico */
             let n = c.done;
-            while (n < bars.length && bars[n].t + c.tfMs <= T)
+            while (n < bars.length && c.closeTime(bars[n].t) <= T)
                 n++;
             if (opt.lookahead) {
                 while (n < bars.length && bars[n].t <= from.bar.time)
@@ -1242,7 +1352,7 @@ class Run {
         /* ao vivo: velas fechadas do outro tempo + a vela em formação (valor em desenvolvimento) */
         const now = this.now;
         let n = c.done;
-        while (n < bars.length && bars[n].t + c.tfMs <= now)
+        while (n < bars.length && c.closeTime(bars[n].t) <= now)
             n++;
         if (n > c.done)
             c.history(n, cap);
@@ -1271,12 +1381,12 @@ class Run {
             c.cap = cap;
             this.secs.set(key, c);
         }
-        const bars = c.bars, t0 = from.bar.time, T = t0 + from.tfMs;
+        const bars = c.bars, t0 = from.bar.time, T = from.closeTime(t0);
         const live = from.realtime ||
             (this.chart && from.isMain && from.bi === from.bars.length - 1);
         const lim = live && this.now !== undefined ? Math.min(T, this.now) : T;
         let n = c.done;
-        while (n < bars.length && bars[n].t + c.tfMs <= lim)
+        while (n < bars.length && c.closeTime(bars[n].t) <= lim)
             n++;
         if (n > c.done)
             c.history(n, cap);

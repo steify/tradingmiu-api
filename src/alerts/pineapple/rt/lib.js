@@ -3,8 +3,9 @@
  * F[nome](R, st, pos, named) → valor.  V(R, nome) → variável embutida (barstate.islast, color.red, syminfo.mintick…). */
 'use strict';
 Object.defineProperty(exports, "__esModule", { value: true });
-const { NA, isNa, args, numToStr, numFormat, Unsupported, PineRuntimeError, } = require('./core');
+const { NA, isNa, args, sliceView, numToStr, numFormat, Unsupported, PineRuntimeError, } = require('./core');
 const { T } = require('./ta');
+const TM = require('./time');
 const F = Object.create(null);
 const def = (name, names, fn) => {
     F[name] = (R, st, pos, named) => fn(R, st, ...args(pos, named, names));
@@ -46,7 +47,17 @@ def('math.round_to_mintick', ['number'], (R, st, x) => {
     const mt = R.syminfo.mintick;
     return Math.round(x / mt) * mt;
 });
-def('math.random', ['min', 'max', 'seed'], (R, st, a = 0, b = 1) => a + Math.random() * (b - a));
+/* com semente: sequência repetível por ponto de chamada (mulberry32) */
+def('math.random', ['min', 'max', 'seed'], (R, st, a = 0, b = 1, seed) => {
+    if (seed === undefined || isNa(seed))
+        return a + Math.random() * (b - a);
+    if (st.rnd === undefined)
+        st.rnd = seed | 0;
+    st.rnd = (st.rnd + 0x6d2b79f5) | 0;
+    let t = Math.imul(st.rnd ^ (st.rnd >>> 15), 1 | st.rnd);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return a + (((t ^ (t >>> 14)) >>> 0) / 4294967296) * (b - a);
+});
 def('nz', ['source', 'replacement'], (R, st, x, y) => isNa(x) ? (y === undefined ? (typeof x === 'boolean' ? false : 0) : y) : x);
 def('na', ['x'], (R, st, x) => isNa(x));
 def('fixnan', ['source'], (R, st, x) => {
@@ -66,15 +77,26 @@ def('max_bars_back', ['var', 'num'], () => undefined);
 for (const k of ['line', 'label', 'box', 'table', 'linefill', 'polyline'])
     def(k, ['x'], (R, st, x) => x);
 /* ---------- str ---------- */
-def('str.tostring', ['value', 'format'], (R, st, v, f) => {
+/* valor como texto: listas "[1, 2]", matrizes (uma linha por linha) e membros de enum (pelo título) */
+const toText = (R, v, f = undefined) => {
     if (Array.isArray(v))
-        return '[' + v.map((x) => numToStr(x)).join(', ') + ']';
+        return '[' + v.map((x) => toText(R, x, f)).join(', ') + ']';
+    if (v && v.__mat)
+        return v.d.map((x) => toText(R, x, f)).join('\n');
+    if (typeof v === 'string')
+        return enumTitle(R, v) ?? v;
     if (f === undefined || typeof v !== 'number')
-        return typeof v === 'string' ? v : numToStr(v);
+        return numToStr(v);
     if (f === 'mintick' || f === 'format.mintick')
         return numFormat(v, mintickFmt(R.syminfo.mintick));
     return numFormat(v, f);
-});
+};
+const enumTitle = (R, v) => {
+    const i = v.lastIndexOf('.'), E = i > 0 && R.run && R.run.prog.enums && R.run.prog.enums[v.slice(0, i)];
+    const m = E && E.find((x) => x.name === v.slice(i + 1));
+    return m ? (m.title ?? m.name) : undefined;
+};
+def('str.tostring', ['value', 'format'], (R, st, v, f) => toText(R, v, f));
 const mintickFmt = (mt) => {
     const d = Math.max(0, Math.round(-Math.log10(mt)));
     return d ? '0.' + '0'.repeat(d) : '0';
@@ -124,37 +146,63 @@ def('str.match', ['source', 'regex'], (R, st, s, re) => {
     const m = new RegExp(re).exec(s);
     return m ? m[0] : '';
 });
-F['str.format'] = (R, st, pos) => {
-    const [fmt, ...vals] = pos;
-    return String(fmt).replace(/\{(\d+)(?:,\s*number,\s*([^}]+))?\}/g, (all, i, f) => {
-        const v = vals[+i];
-        if (v === undefined)
-            return all;
-        if (typeof v === 'number')
-            return f
-                ? numFormat(v, f.trim() === 'percent' ? '#.##%' : f.trim())
-                : numToStr(v);
-        return String(v);
-    });
+/* {i}, {i,number,…}, {i,date,…}, {i,time,…}; texto entre aspas simples é literal e '' é uma aspa */
+const fmtArg = (R, v, type, style) => {
+    if (Array.isArray(v))
+        return '[' + v.map((x) => fmtArg(R, x, type, style)).join(', ') + ']';
+    if (typeof v !== 'number')
+        return toText(R, v);
+    if (isNa(v))
+        return 'NaN';
+    if (type === 'date')
+        return TM.formatTime(v, style || 'MMM d, y', 'UTC');
+    if (type === 'time')
+        return TM.formatTime(v, style || 'h:mm:ss a', 'UTC');
+    if (!style)
+        return numFormat(v, '#,###.###');
+    if (style === 'integer')
+        return numFormat(v, '#,###');
+    if (style === 'percent')
+        return numFormat(v * 100, '#,###') + '%';
+    if (style === 'currency')
+        return (v < 0 ? '-$' : '$') + numFormat(Math.abs(v), '#,##0.00');
+    return numFormat(v, style);
 };
-def('str.format_time', ['time', 'format', 'timezone'], (R, st, t, f = "yyyy-MM-dd'T'HH:mm:ssZ") => {
-    const d = new Date(t), p = (n, w = 2) => String(n).padStart(w, '0');
-    return f.replace(/yyyy|MM|dd|HH|mm|ss|'([^']*)'|Z/g, (x, lit) => lit !== undefined
-        ? lit
-        : x === 'yyyy'
-            ? d.getUTCFullYear()
-            : x === 'MM'
-                ? p(d.getUTCMonth() + 1)
-                : x === 'dd'
-                    ? p(d.getUTCDate())
-                    : x === 'HH'
-                        ? p(d.getUTCHours())
-                        : x === 'mm'
-                            ? p(d.getUTCMinutes())
-                            : x === 'ss'
-                                ? p(d.getUTCSeconds())
-                                : '+0000');
-});
+const strFormat = (R, fmt, vals) => {
+    const s = String(fmt);
+    let out = '', i = 0;
+    while (i < s.length) {
+        const c = s[i];
+        if (c === "'") {
+            if (s[i + 1] === "'") {
+                out += "'";
+                i += 2;
+                continue;
+            }
+            const j = s.indexOf("'", i + 1);
+            out += s.slice(i + 1, j < 0 ? s.length : j);
+            i = j < 0 ? s.length : j + 1;
+            continue;
+        }
+        if (c === '{') {
+            const j = s.indexOf('}', i), m = j > 0 &&
+                /^\{\s*(\d+)\s*(?:,\s*(number|date|time)\s*(?:,\s*([\s\S]*?)\s*)?)?\}$/.exec(s.slice(i, j + 1));
+            if (m) {
+                out += +m[1] < vals.length ? fmtArg(R, vals[+m[1]], m[2], m[3]) : m[0];
+                i = j + 1;
+                continue;
+            }
+        }
+        out += c;
+        i++;
+    }
+    return out;
+};
+F['str.format'] = (R, st, pos, named) => {
+    const p = named && 'formatString' in named ? [named.formatString, ...pos] : pos;
+    return strFormat(R, p[0], p.slice(1));
+};
+def('str.format_time', ['time', 'format', 'timezone'], (R, st, t, f = "yyyy-MM-dd'T'HH:mm:ssZ", tz = 'UTC') => TM.formatTime(t, f, tz));
 /* ---------- color ---------- */
 const hex2 = (n) => Math.max(0, Math.min(255, Math.round(n)))
     .toString(16)
@@ -251,42 +299,60 @@ const A = (n, names, f) => def('array.' + n, names, f);
 A('from', [], () => []);
 F['array.from'] = (R, st, pos) => pos.slice();
 A('size', ['id'], (R, st, a) => (a ? a.length : NA));
-A('get', ['id', 'index'], (R, st, a, i) => {
-    if (i < 0)
-        i += a.length;
-    if (i < 0 || i >= a.length)
+const at = (a, i, end = a.length) => {
+    const k = i < 0 ? i + a.length : i;
+    if (!(k >= 0 && k < end))
         throw new PineRuntimeError(`Index ${i} is out of bounds. Array size is ${a.length}.`);
-    return a[i];
-});
+    return Math.trunc(k);
+};
+const filled = (a, fn) => {
+    if (!a.length)
+        throw new PineRuntimeError(`Cannot use ${fn}() if array is empty.`);
+};
+A('get', ['id', 'index'], (R, st, a, i) => a[at(a, i)]);
 A('set', ['id', 'index', 'value'], (R, st, a, i, v) => {
-    if (i < 0)
-        i += a.length;
-    if (i < 0 || i >= a.length)
-        throw new PineRuntimeError(`Index ${i} is out of bounds. Array size is ${a.length}.`);
-    a[i] = v;
+    a[at(a, i)] = v;
 });
 A('push', ['id', 'value'], (R, st, a, v) => {
     a.push(v);
     cap(a);
 });
-A('pop', ['id'], (R, st, a) => a.pop());
-A('shift', ['id'], (R, st, a) => a.shift());
+A('pop', ['id'], (R, st, a) => {
+    filled(a, 'array.pop');
+    return a.pop();
+});
+A('shift', ['id'], (R, st, a) => {
+    filled(a, 'array.shift');
+    return a.shift();
+});
 A('unshift', ['id', 'value'], (R, st, a, v) => {
     a.unshift(v);
     cap(a);
 });
 A('insert', ['id', 'index', 'value'], (R, st, a, i, v) => {
-    a.splice(i, 0, v);
+    a.splice(at(a, i, a.length + 1), 0, v);
     cap(a);
 });
-A('remove', ['id', 'index'], (R, st, a, i) => a.splice(i, 1)[0]);
+A('remove', ['id', 'index'], (R, st, a, i) => a.splice(at(a, i), 1)[0]);
 A('clear', ['id'], (R, st, a) => {
     a.length = 0;
 });
-A('first', ['id'], (R, st, a) => a[0]);
-A('last', ['id'], (R, st, a) => a[a.length - 1]);
+A('first', ['id'], (R, st, a) => {
+    filled(a, 'array.first');
+    return a[0];
+});
+A('last', ['id'], (R, st, a) => {
+    filled(a, 'array.last');
+    return a[a.length - 1];
+});
 A('copy', ['id'], (R, st, a) => a.slice());
-A('slice', ['id', 'index_from', 'index_to'], (R, st, a, f, t) => a.slice(f, t));
+A('slice', ['id', 'index_from', 'index_to'], (R, st, a, f, t = a.length) => {
+    if (!(f < t))
+        throw new PineRuntimeError("Index 'from' should be less than index 'to'.");
+    if (!(f >= 0 && t <= a.length))
+        throw new PineRuntimeError(`Slice is out of bounds of the parent array. Array size is ${a.length}.`);
+    return sliceView(a, Math.trunc(f), Math.trunc(t));
+});
 A('concat', ['id1', 'id2'], (R, st, a, b) => {
     for (const x of b)
         a.push(x);
@@ -302,7 +368,12 @@ A('fill', ['id', 'value', 'index_from', 'index_to'], (R, st, a, v, f = 0, t = a.
     a.fill(v, f, t);
 });
 A('join', ['id', 'separator'], (R, st, a, s = '') => a.map((x) => (typeof x === 'number' ? numToStr(x) : String(x))).join(s));
-const nums = (a) => a.filter((x) => !isNa(x));
+/* fatia lida direto da lista original (bem mais rápido do que pela janela) */
+const raw = (a) => {
+    const w = a.__slice;
+    return w ? raw(w.of).slice(w.from, w.from + a.length) : a;
+};
+const nums = (a) => raw(a).filter((x) => !isNa(x));
 A('sum', ['id'], (R, st, a) => nums(a).reduce((x, y) => x + y, 0));
 A('avg', ['id'], (R, st, a) => {
     const n = nums(a);
@@ -330,12 +401,67 @@ A('median', ['id'], (R, st, a) => {
     const k = n.length;
     return k ? (k % 2 ? n[(k - 1) / 2] : (n[k / 2 - 1] + n[k / 2]) / 2) : NA;
 });
-A('sort', ['id', 'order'], (R, st, a, o = 'order.ascending') => {
-    a.sort((x, y) => (o === 'order.descending' ? y - x : x - y));
+/* na (e texto vazio) vai para o fim na ordem crescente e para o começo na decrescente */
+const cmpOf = (R, a, o, field) => {
+    const d = o === 'order.descending' ? -1 : 1;
+    const x0 = a.find((x) => x && typeof x === 'object');
+    const key = x0 === undefined
+        ? (x) => x
+        : (x) => x[typeof field === 'string' ? field : Object.keys(x0)[field || 0]];
+    const empty = (v) => isNa(v) || v === '' || v === undefined;
+    return (p, q) => {
+        const x = key(p), y = key(q), ex = empty(x), ey = empty(y);
+        if (ex || ey)
+            return ex === ey ? 0 : ex ? d : -d;
+        return x < y ? -d : x > y ? d : 0;
+    };
+};
+A('sort', ['id', 'order', 'sort_field'], (R, st, a, o = 'order.ascending', field) => {
+    const b = raw(a)
+        .slice()
+        .sort(cmpOf(R, a, o, field));
+    for (let i = 0; i < b.length; i++)
+        a[i] = b[i];
 });
-A('sort_indices', ['id', 'order'], (R, st, a, o = 'order.ascending') => a
-    .map((v, i) => i)
-    .sort((i, j) => (o === 'order.descending' ? a[j] - a[i] : a[i] - a[j])));
+A('sort_indices', ['id', 'order', 'sort_field'], (R, st, a, o = 'order.ascending', field) => {
+    const c = cmpOf(R, a, o, field), b = raw(a);
+    return b.map((v, i) => i).sort((i, j) => c(b[i], b[j]));
+});
+const mean = (n) => n.reduce((x, y) => x + y, 0) / n.length;
+A('abs', ['id'], (R, st, a) => raw(a).map((x) => Math.abs(x)));
+A('mode', ['id'], (R, st, a) => modeOf(nums(a)));
+A('variance', ['id', 'biased'], (R, st, a, b = true) => {
+    const n = nums(a), m = mean(n);
+    return (n.reduce((s, x) => s + (x - m) ** 2, 0) / (b ? n.length : n.length - 1));
+});
+A('covariance', ['id1', 'id2', 'biased'], (R, st, a, b, biased = true) => {
+    const x = [], y = [], p = raw(a), q = raw(b);
+    for (let i = 0; i < Math.min(p.length, q.length); i++)
+        if (!isNa(p[i]) && !isNa(q[i])) {
+            x.push(p[i]);
+            y.push(q[i]);
+        }
+    const mx = mean(x), my = mean(y);
+    return (x.reduce((s, v, i) => s + (v - mx) * (y[i] - my), 0) /
+        (biased ? x.length : x.length - 1));
+});
+A('standardize', ['id'], (R, st, a) => {
+    const n = nums(a), m = mean(n), sd = Math.sqrt(n.reduce((s, x) => s + (x - m) ** 2, 0) / n.length);
+    return raw(a).map((x) => (sd === 0 ? 0 : (x - m) / sd));
+});
+/* mais frequente; empate → o menor */
+const modeOf = (list) => {
+    const c = new Map();
+    for (const x of list)
+        c.set(x, (c.get(x) || 0) + 1);
+    let best = NA, n = 0;
+    for (const [x, k] of c)
+        if (k > n || (k === n && x < best)) {
+            n = k;
+            best = x;
+        }
+    return best;
+};
 A('every', ['id'], (R, st, a) => a.every(Boolean));
 A('some', ['id'], (R, st, a) => a.some(Boolean));
 A('percentrank', ['id', 'index'], (R, st, a, i) => (100 * a.filter((x) => x <= a[i]).length - 100) / (a.length - 1));
@@ -528,7 +654,7 @@ for (const t of [
     '_table',
     '_linefill',
 ])
-    MX('new' + t, ['rows', 'columns', 'initial_value'], (R, st, r, c, v) => mNew(r, c, v === undefined ? NA : v));
+    MX('new' + t, ['rows', 'columns', 'initial_value'], (R, st, r, c, v) => mNew(r, c, v === undefined ? (t === '_bool' ? false : NA) : v));
 MX('rows', ['id'], (R, st, m) => m.d.length);
 MX('columns', ['id'], (R, st, m) => m.nc);
 MX('elements_count', ['id'], (R, st, m) => m.d.length * m.nc);
@@ -735,6 +861,7 @@ MX('det', ['id'], (R, st, m) => {
     }
     return det;
 });
+require('./matrix').install(MX);
 const { D: DRAW, allOf } = require('./draw');
 for (const k of Object.keys(DRAW))
     F[k] = DRAW[k];
@@ -851,17 +978,31 @@ def('ticker.modify', ['tickerid'], (R, st, s) => s);
 def('ticker.heikinashi', ['symbol'], (R, st, s) => 'HA@' + s);
 def('ticker.inherit', ['from_tickerid', 'symbol'], (R, st, a, b) => b);
 def('timeframe.in_seconds', ['timeframe'], (R, st, tf = R.tf) => R.tfSeconds(tf));
-def('timeframe.from_seconds', ['seconds'], (R, st, s) => s % 86400 === 0 ? s / 86400 + 'D' : s % 60 === 0 ? String(s / 60) : s + 'S');
+def('timeframe.from_seconds', ['seconds'], (R, st, s) => {
+    if (isNa(s))
+        return NA;
+    if (s > 31622400)
+        return '12M';
+    if (s <= 45)
+        return [1, 5, 10, 15, 30, 45].find((x) => x >= s) + 'S';
+    const min = Math.ceil(s / 60);
+    if (min < 1440)
+        return String(min);
+    /* exatamente n semanas → nW; senão, dias (604.799 s → 7D) */
+    return s % 604800 === 0 ? s / 604800 + 'W' : Math.ceil(s / 86400) + 'D';
+});
 def('timeframe.change', ['timeframe'], (R, st, tf) => R.tfChange(st, tf));
-def('timestamp', [], () => NA);
-F['timestamp'] = (R, st, pos) => {
-    let p = pos.slice();
-    if (typeof p[0] === 'string' && p.length === 1)
-        return Date.parse(p[0]);
-    if (typeof p[0] === 'string')
-        p = p.slice(1);
-    const [y, mo, d, h = 0, mi = 0, s = 0] = p;
-    return Date.UTC(y, mo - 1, d, h, mi, s);
+F['timestamp'] = (R, st, pos, named) => {
+    const first = pos[0];
+    if (typeof first === 'string' && pos.length === 1 && !named)
+        return TM.parseDate(first);
+    if (named && typeof named.dateString === 'string')
+        return TM.parseDate(named.dateString);
+    const DATE = ['year', 'month', 'day', 'hour', 'minute', 'second'];
+    const a = args(pos, named, typeof first === 'string' ? ['timezone', ...DATE] : DATE);
+    const tz = typeof first === 'string' ? first : named && named.timezone;
+    const [y, mo, d, h = 0, mi = 0, s = 0] = typeof first === 'string' ? a.slice(1) : a;
+    return TM.toUtc(Date.UTC(y, mo - 1, d, h, mi, s), tz);
 };
 for (const [k, f] of Object.entries({
     year: 'getUTCFullYear',
@@ -872,13 +1013,31 @@ for (const [k, f] of Object.entries({
     minute: 'getUTCMinutes',
     second: 'getUTCSeconds',
 }))
-    F[k] = (R, st, pos) => {
-        const d = new Date(pos[0]);
-        const v = d[f]();
-        return k === 'month' ? v + 1 : k === 'dayofweek' ? v + 1 : v;
+    def(k, ['time', 'timezone'], (R, st, t, tz) => {
+        if (isNa(t))
+            return NA;
+        const v = TM.local(t, tz)[f]();
+        return k === 'month' || k === 'dayofweek' ? v + 1 : v;
+    });
+def('weekofyear', ['time', 'timezone'], (R, st, t, tz) => {
+    if (isNa(t))
+        return NA;
+    const d = TM.local(t, tz), j = Date.UTC(d.getUTCFullYear(), 0, 1);
+    return Math.ceil(((d.getTime() - j) / 864e5 + new Date(j).getUTCDay() + 1) / 7);
+});
+/* time/time_close(tf, [sessão, [fuso]], [bars_back], [timeframe_bars_back]): na fora da sessão */
+for (const k of ['time', 'time_close'])
+    F[k] = (R, st, pos, named) => {
+        const n = { ...(named || {}) }, rest = pos.slice(1);
+        const strs = rest.filter((x) => typeof x === 'string'), ns = rest.filter((x) => typeof x === 'number');
+        const tf = pos.length ? pos[0] : n.timeframe, session = strs[0] ?? n.session, tz = strs[1] ?? n.timezone, back = ns[0] ?? n.bars_back ?? 0, tfBack = ns[1] ?? n.timeframe_bars_back ?? 0;
+        const t = R.timeAt(back);
+        if (isNa(t) || !TM.inSession(t, session, tz))
+            return NA;
+        return k === 'time'
+            ? R.timeOf(tf, t, tfBack)
+            : R.timeCloseOf(tf, t, tfBack);
     };
-F['time'] = (R, st, pos) => R.timeOf(pos[0]);
-F['time_close'] = (R, st, pos) => R.timeCloseOf(pos[0]);
 /* ---------- variáveis embutidas ---------- */
 function V(R, name) {
     switch (name) {
@@ -908,7 +1067,7 @@ function V(R, name) {
         case 'last_bar_time':
             return R.lastTime;
         case 'time_close':
-            return R.price('time') + R.tfMs;
+            return R.closeTime(R.price('time'));
         case 'time_tradingday':
             return (Math.floor(R.price('time') / 864e5) * 864e5); /* cripto 24x7: o dia de negociação começa às 00:00 UTC */
         case 'timenow':
@@ -923,11 +1082,8 @@ function V(R, name) {
         case 'minute':
         case 'second':
             return F[name](R, null, [R.price('time')]);
-        case 'weekofyear': {
-            const d = new Date(R.price('time'));
-            const j = Date.UTC(d.getUTCFullYear(), 0, 1);
-            return Math.ceil(((d.getTime() - j) / 864e5 + new Date(j).getUTCDay() + 1) / 7);
-        }
+        case 'weekofyear':
+            return F[name](R, null, [R.price('time')]);
         case 'barstate.isfirst':
             return R.bi === 0;
         case 'barstate.islast':
@@ -993,6 +1149,35 @@ function V(R, name) {
             return Math.round(1 / R.syminfo.mintick);
         case 'syminfo.minmove':
             return 1;
+        case 'syminfo.mincontract':
+            return R.syminfo.mincontract || (R.syminfo.type === 'crypto' ? 1e-6 : 1);
+        case 'syminfo.main_tickerid':
+            return R.run.symInfo(R.run.sym).tickerid;
+        case 'syminfo.country':
+        case 'syminfo.sector':
+        case 'syminfo.industry':
+        case 'syminfo.current_contract':
+        case 'syminfo.isin':
+            return R.syminfo[name.slice(8)] || '';
+        case 'syminfo.expiration_date':
+        case 'dividends.future_amount':
+        case 'dividends.future_ex_date':
+        case 'dividends.future_pay_date':
+        case 'earnings.future_eps':
+        case 'earnings.future_period_end_time':
+        case 'earnings.future_revenue':
+        case 'earnings.future_time':
+            return NA;
+        case 'chart.is_heikinashi':
+            return String(R.run.sym).startsWith('HA@');
+        case 'chart.is_standard':
+            return !String(R.run.sym).startsWith('HA@');
+        case 'chart.is_kagi':
+        case 'chart.is_linebreak':
+        case 'chart.is_pnf':
+        case 'chart.is_range':
+        case 'chart.is_renko':
+            return false;
         case 'timeframe.period':
             return R.tfPeriod;
         case 'timeframe.main_period':
@@ -1022,9 +1207,13 @@ function V(R, name) {
         case 'chart.fg_color':
             return R.run.chartFg || '#D1D4DC';
         case 'chart.left_visible_bar_time':
-            return R.run.visL != null && isFinite(R.run.visL) ? R.run.visL : R.firstTime;
+            return R.run.visL != null && isFinite(R.run.visL)
+                ? R.run.visL
+                : R.firstTime;
         case 'chart.right_visible_bar_time':
-            return R.run.visR != null && isFinite(R.run.visR) ? R.run.visR : R.lastTime;
+            return R.run.visR != null && isFinite(R.run.visR)
+                ? R.run.visR
+                : R.lastTime;
     }
     if (name.startsWith('strategy.'))
         return STRAT.CONST.test(name) ? STRAT.V(null, name) : STRAT.V(R, name);
@@ -1036,22 +1225,8 @@ function V(R, name) {
         return allOf(R, name.split('.')[0]);
     if (name === 'ta.tr')
         return T.tr(R, {}, [false]);
-    if (name === 'ta.accdist' ||
-        name === 'ta.nvi' ||
-        name === 'ta.pvi' ||
-        name === 'ta.obv' ||
-        name === 'ta.pvt')
+    if (/^ta\.(accdist|nvi|pvi|obv|pvt|wad|wvad|iii|vwap)$/.test(name))
         return R.taVar(name);
-    if (name === 'ta.obv' ||
-        name === 'ta.accdist' ||
-        name === 'ta.nvi' ||
-        name === 'ta.pvi' ||
-        name === 'ta.pvt' ||
-        name === 'ta.wad' ||
-        name === 'ta.iii' ||
-        name === 'ta.wvad' ||
-        name === 'ta.vwap')
-        throw new Unsupported(name + ' (variável)');
     /* 0.53.1: variáveis de sessão (antes caíam nas constantes e valiam sempre "verdadeiro": a VWAP ancorada na
        sessão recomeçava a cada vela). Cripto (24x7, fuso da corretora UTC): a sessão é o dia em UTC; no diário ou maior, cada vela é uma sessão. */
     if (name === 'session.isfirstbar' || name === 'session.isfirstbar_regular') {

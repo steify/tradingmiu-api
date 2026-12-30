@@ -149,15 +149,15 @@ def('hma', ['source', 'length'], (R, st, src, n) => {
     return T.wma(R, st.c2 || (st.c2 = {}), [2 * a - b, Math.floor(Math.sqrt(n))]);
 });
 def('alma', ['series', 'length', 'offset', 'sigma', 'floor'], (R, st, src, n, off = 0.85, sigma = 6, fl = false) => {
-    const h = trackNN(st, 'x', src, R.bi);
-    if (ncnt(h) < n)
+    const h = track(st, 'x', src, R.bi);
+    if (cnt(h) < n)
         return NA;
     const m = fl ? Math.floor(off * (n - 1)) : off * (n - 1), s = n / sigma;
     let norm = 0, sum = 0;
     for (let i = 0; i < n; i++) {
         const w = Math.exp(-((i - m) ** 2) / (2 * s * s));
         norm += w;
-        sum += nget(h, n - 1 - i) * w;
+        sum += hget(h, n - 1 - i) * w;
     }
     return sum / norm;
 });
@@ -348,16 +348,20 @@ function pivot(R, st, src, l, r, hi) {
 def('pivothigh', ['source', 'leftbars', 'rightbars'], (R, st, s, l, r) => pivot(R, st, s, l === undefined ? l : Math.trunc(l), r === undefined ? r : Math.trunc(r), true));
 def('pivotlow', ['source', 'leftbars', 'rightbars'], (R, st, s, l, r) => pivot(R, st, s, l === undefined ? l : Math.trunc(l), r === undefined ? r : Math.trunc(r), false));
 def('rising', ['source', 'length'], (R, st, src, n) => {
-    const h = track(st, 'x', src, R.bi);
+    const h = trackNN(st, 'x', src, R.bi);
+    if (isNa(src))
+        return false;
     for (let k = 1; k <= n; k++)
-        if (!(src > hget(h, k)))
+        if (!(src > nget(h, k)))
             return false;
     return true;
 });
 def('falling', ['source', 'length'], (R, st, src, n) => {
-    const h = track(st, 'x', src, R.bi);
+    const h = trackNN(st, 'x', src, R.bi);
+    if (isNa(src))
+        return false;
     for (let k = 1; k <= n; k++)
-        if (!(src < hget(h, k)))
+        if (!(src < nget(h, k)))
             return false;
     return true;
 });
@@ -395,24 +399,24 @@ def('tsi', ['source', 'short_length', 'long_length'], (R, st, src, s, l) => {
 });
 /* 0.53.4: ta.cog — centro de gravidade, como na referência do Pine: −Σ src[i]·(i+1) / Σ src[i] */
 def('cog', ['source', 'length'], (R, st, src, n) => {
-    const h = track(st, 'x', src, R.bi);
-    if (cnt(h) < n)
+    const h = trackNN(st, 'x', src, R.bi);
+    if (ncnt(h) < n)
         return NA;
     let num = 0, sum = 0;
     for (let i = 0; i < n; i++) {
-        const p = hget(h, i);
+        const p = nget(h, i);
         num += p * (i + 1);
         sum += p;
     }
     return sum === 0 ? NA : -num / sum;
 });
 def('linreg', ['source', 'length', 'offset'], (R, st, src, n, off = 0) => {
-    const h = trackNN(st, 'x', src, R.bi);
-    if (ncnt(h) < n)
+    const h = track(st, 'x', src, R.bi);
+    if (cnt(h) < n)
         return NA;
     let sx = 0, sy = 0, sxy = 0, sxx = 0;
     for (let i = 0; i < n; i++) {
-        const y = nget(h, n - 1 - i);
+        const y = hget(h, n - 1 - i);
         sx += i;
         sy += y;
         sxy += i * y;
@@ -422,19 +426,19 @@ def('linreg', ['source', 'length', 'offset'], (R, st, src, n, off = 0) => {
     return icpt + slope * (n - 1 - off);
 });
 def('correlation', ['source1', 'source2', 'length'], (R, st, a, b, n) => {
-    const ha = track(st, 'a', a, R.bi), hb = track(st, 'b', b, R.bi);
-    if (cnt(ha) < n)
+    const ha = trackNN(st, 'a', isNa(b) ? NA : a, R.bi), hb = trackNN(st, 'b', isNa(a) ? NA : b, R.bi);
+    if (ncnt(ha) < n)
         return NA;
     let ma = 0, mb = 0;
     for (let k = 0; k < n; k++) {
-        ma += hget(ha, k);
-        mb += hget(hb, k);
+        ma += nget(ha, k);
+        mb += nget(hb, k);
     }
     ma /= n;
     mb /= n;
     let c = 0, va = 0, vb = 0;
     for (let k = 0; k < n; k++) {
-        const x = hget(ha, k) - ma, y = hget(hb, k) - mb;
+        const x = nget(ha, k) - ma, y = nget(hb, k) - mb;
         c += x * y;
         va += x * x;
         vb += y * y;
@@ -446,9 +450,14 @@ def('percentrank', ['source', 'length'], (R, st, src, n) => {
     if (cnt(h) < n + 1)
         return NA;
     let c = 0;
-    for (let k = 1; k <= n; k++)
+    if (isNa(src))
+        return NA;
+    for (let k = 1; k <= n; k++) {
+        if (isNa(hget(h, k)))
+            return NA;
         if (hget(h, k) <= src)
             c++;
+    }
     return (100 * c) / n;
 });
 def('median', ['source', 'length'], (R, st, src, n) => {
@@ -600,6 +609,31 @@ def('kc', ['series', 'length', 'mult', 'useTrueRange'], (R, st, src, n, mult, us
     const r = T.ema(R, st.r || (st.r = {}), [rng, n]);
     return [m, m + r * mult, m - r * mult];
 });
+def('kcw', ['series', 'length', 'mult', 'useTrueRange'], (R, st, src, n, mult, useTR = true) => {
+    const [m, u, l] = T.kc(R, st, [src, n, mult, useTR]);
+    return (u - l) / m;
+});
+/* janela de n valores válidos (sem na) */
+const windowOf = (R, st, src, n) => {
+    const h = trackNN(st, 'x', src, R.bi);
+    if (ncnt(h) < n)
+        return null;
+    return Array.from({ length: n }, (_, k) => nget(h, k));
+};
+def('range', ['source', 'length'], (R, st, src, n) => {
+    const w = windowOf(R, st, src, n);
+    return w ? Math.max(...w) - Math.min(...w) : NA;
+});
+/* valor mais frequente da janela; empate → o menor */
+def('mode', ['source', 'length'], (R, st, src, n) => {
+    const w = windowOf(R, st, src, n);
+    if (!w)
+        return NA;
+    const c = new Map();
+    for (const x of w)
+        c.set(x, (c.get(x) || 0) + 1);
+    return [...c].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0];
+});
 def('vwap', ['source', 'anchor', 'stdev_mult'], (R, st, src, anchor, mult) => {
     /* âncora padrão: virada do dia (sessão 24x7 em UTC) */
     const isNew = anchor === undefined ? R.newDay() : !!anchor;
@@ -627,12 +661,14 @@ def('percentile_nearest_rank', ['source', 'length', 'percentage'], (R, st, src, 
     return a[Math.max(0, Math.ceil((p / 100) * n) - 1)];
 });
 def('percentile_linear_interpolation', ['source', 'length', 'percentage'], (R, st, src, n, p) => {
-    const h = trackNN(st, 'x', src, R.bi);
-    if (ncnt(h) < n)
+    const h = track(st, 'x', src, R.bi);
+    if (cnt(h) < n)
         return NA;
     const a = [];
     for (let k = 0; k < n; k++)
-        a.push(nget(h, k));
+        a.push(hget(h, k));
+    if (a.some(isNa))
+        return NA;
     a.sort((x, y) => x - y);
     const r = (p / 100) * (n - 1), i = Math.floor(r);
     return a[i] + (a[Math.min(i + 1, n - 1)] - a[i]) * (r - i);

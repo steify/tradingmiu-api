@@ -38,9 +38,14 @@ class Series {
         return i >= 0 ? this.h[i] : NA;
     }
     commit(max) {
-        if (!this.t)
+        /* vela em que o trecho não rodou: vale o último valor gravado, como no Pine — em escopo local, x[5] é o último valor
+           avaliado até 5 velas atrás, e não a 5ª avaliação anterior */
+        if (this.t)
+            this.h.push(this.c);
+        else if (this.h.length)
+            this.h.push(this.h[this.h.length - 1]);
+        else
             return;
-        this.h.push(this.c);
         if (this.h.length > max + 64)
             this.h.splice(0, this.h.length - max);
         this.t = false;
@@ -63,6 +68,57 @@ const ser = (S, box, key) => {
     return s;
 };
 const cs = (box, id) => box[id] || (box[id] = { c: {}, v: {}, s: {}, vp: { __noclone: true } });
+/* array.slice: janela sobre a lista original — mudar um lado muda o outro; incluir ou remover na fatia mexe na original */
+function sliceView(of, from, to) {
+    const w = { of, from, len: to - from };
+    const len = () => Math.max(0, Math.min(w.len, of.length - from));
+    const idx = (k) => (typeof k === 'string' && /^\d+$/.test(k) ? +k : -1);
+    return new Proxy([], {
+        get(t, k) {
+            if (k === '__slice')
+                return w;
+            if (k === 'length')
+                return len();
+            const i = idx(k);
+            return i < 0 ? t[k] : i < len() ? of[from + i] : undefined;
+        },
+        set(t, k, v) {
+            const n = len();
+            if (k === 'length') {
+                if (v < n)
+                    of.splice(from + v, n - v);
+                w.len = v;
+                return true;
+            }
+            const i = idx(k);
+            if (i < 0)
+                return false;
+            if (i < n)
+                of[from + i] = v;
+            else {
+                of.splice(from + n, 0, v);
+                w.len = n + 1;
+            }
+            return true;
+        },
+        has: (t, k) => (idx(k) < 0 ? k in t : idx(k) < len()),
+        deleteProperty: () => true,
+    });
+}
+/* campos varip de um objeto do usuário: os valores ficam fora da cópia feita a cada tick, então não voltam atrás */
+function varipFields(o, fields, vals) {
+    for (const f of fields)
+        Object.defineProperty(o, f, {
+            enumerable: true,
+            configurable: true,
+            get: () => vals[f],
+            set: (v) => {
+                vals[f] = v;
+            },
+        });
+    Object.defineProperty(o, '__varip', { value: { fields, vals } });
+    return o;
+}
 /* cópia profunda do estado (volta atrás a cada tick); séries copiam só o valor atual — o histórico é o mesmo */
 function cloneState(x, memo = new Map()) {
     if (x === null || typeof x !== 'object')
@@ -79,6 +135,12 @@ function cloneState(x, memo = new Map()) {
         return y;
     }
     if (Array.isArray(x)) {
+        const w = x.__slice;
+        if (w) {
+            y = sliceView(cloneState(w.of, memo), w.from, w.from + w.len);
+            memo.set(x, y);
+            return y;
+        }
         y = new Array(x.length);
         memo.set(x, y);
         for (let i = 0; i < x.length; i++)
@@ -94,6 +156,15 @@ function cloneState(x, memo = new Map()) {
     }
     if (x.__noclone)
         return x;
+    if (x.__varip) {
+        y = {};
+        memo.set(x, y);
+        const { fields, vals } = x.__varip;
+        for (const k of Object.keys(x))
+            if (!fields.includes(k))
+                y[k] = cloneState(x[k], memo);
+        return varipFields(y, fields, vals);
+    }
     y = Object.create(Object.getPrototypeOf(x));
     memo.set(x, y);
     for (const k of Object.keys(x))
@@ -144,7 +215,11 @@ function numFormat(x, fmt) {
     const m = /^([^#0.,]*)([#0,]*)(?:(\.)([#0]*))?(.*)$/.exec(fmt);
     if (!m)
         return numToStr(x);
-    const [, pre, ip, dot, fp = '', post] = m;
+    const unq = (t) => t.replace(/'([^']*)'/g, (q, l) => l || "'");
+    const [, pre0, ip, dot, fp = '', post0] = m, pre = unq(pre0), post = unq(post0);
+    /* "%" no fim do padrão multiplica por 100 */
+    if (post.endsWith('%'))
+        x *= 100;
     const minF = (fp.match(/0/g) || []).length, maxF = fp.length;
     const r = Math.abs(x).toFixed(maxF);
     let [i, f = ''] = r.split('.');
@@ -185,6 +260,8 @@ module.exports = {
     ser,
     cs,
     cloneState,
+    sliceView,
+    varipFields,
     args,
     numToStr,
     numFormat,
