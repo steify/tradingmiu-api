@@ -200,7 +200,7 @@ function numToStr(x) {
         s = '0';
     return s;
 }
-/* formato com # e 0 ("#.##", "0.000", "##", "#,###.00"); "1" depois do ponto e outros caracteres são literais */
+/* formato com # e 0 ("#.##", "0.000", "##", "#,###.00"); "0.01" vale como "0.00"; outros caracteres são literais */
 function numFormat(x, fmt) {
     if (isNa(x))
         return 'NaN';
@@ -212,6 +212,9 @@ function numFormat(x, fmt) {
         return volFmt(x);
     if (fmt === 'inherit' || fmt === 'format.inherit')
         return numToStr(x);
+    /* str.tostring(preço, str.tostring(syminfo.mintick)): "0.01" ou "1" é a precisão do ativo, não um "1" literal no fim */
+    if (/^(0?\.0*)?1$/.test(fmt))
+        fmt = fmt.replace('1', '0');
     const m = /^([^#0.,]*)([#0,]*)(?:(\.)([#0]*))?(.*)$/.exec(fmt);
     if (!m)
         return numToStr(x);
@@ -233,7 +236,7 @@ function numFormat(x, fmt) {
     if (ip.includes(','))
         i = i.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     const neg = x < 0 && (Number(i) !== 0 || Number(f || 0) !== 0);
-    /* "0.1": o ponto fica e o "1" é literal (TradingView mostra 12345.1 para mintick 0.1) */
+    /* padrão com ponto e sem casas ("0.x"): o ponto fica, junto com o texto literal */
     return ((neg ? '-' : '') + pre + i + (f ? '.' + f : dot && post ? '.' : '') + post);
 }
 function volFmt(x) {
