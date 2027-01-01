@@ -1350,13 +1350,21 @@ class Run {
             return c.vals[j];
         }
         /* ao vivo: velas fechadas do outro tempo + a vela em formação (valor em desenvolvimento) */
-        const now = this.now;
+        /* execução de fechamento: vale a hora em que a vela do gráfico fechou, e não a do tick que abriu a seguinte — senão a
+           vela do outro tempo que fechou junto já contava como anterior, uma vela antes do histórico */
+        const end = this.closeAt;
+        const now = end === undefined ? this.now : end;
         let n = c.done;
         while (n < bars.length && c.closeTime(bars[n].t) <= now)
             n++;
         if (n > c.done)
             c.history(n, cap);
-        if (n < bars.length) {
+        if (end !== undefined)
+            while (n > 0 && bars[n - 1].t >= end)
+                n--;
+        if (n >= c.done &&
+            n < bars.length &&
+            (end === undefined || bars[n].t < end)) {
             if (c.tickAt !== this.tickNo) {
                 c.tickAt = this.tickNo;
                 c.tick(n, cap, n !== c.lastTickBar);
@@ -1510,12 +1518,16 @@ class Run {
                 m.realtime = true;
                 m.isLast = false;
                 m.closing = true;
+                this.closeAt = m.closeTime(m.bar.time);
                 const S = cloneState(m.C || m.S);
                 try {
                     m.exec(S);
                 }
                 finally {
                     m.closing = false;
+                    this.closeAt = undefined;
+                    /* o tick que abriu a vela seguinte recalcula os outros tempos com a hora dele */
+                    this.tickNo++;
                 }
                 for (const s of S.ser)
                     s.commit(5000);
